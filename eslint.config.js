@@ -118,7 +118,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['tsdown.config.ts'],
+    files: ['tsdown.config.ts', 'vitest.e2e.config.ts'],
     rules: {
       // Tooling configs are loaded through a default export.
       'import-x/no-default-export': 'off',

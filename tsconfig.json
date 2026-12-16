@@ -16,6 +16,6 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true
   },
-  "include": ["src", "tsdown.config.ts"],
+  "include": ["src", "e2e", "tsdown.config.ts", "vitest.e2e.config.ts"],
   "exclude": ["src/collector/viewer/client.ts"]
 }
