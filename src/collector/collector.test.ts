@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { createBitset, encodeBitset, recordHit } from '../core/bitset.ts';
 import { instrument } from '../core/instrument.ts';
@@ -715,6 +715,44 @@ describe('createCollector', () => {
         }),
       });
       expect(authRes.status).toBe(200);
+    });
+
+    test('should include CORS headers on 500 internal server error responses', async () => {
+      const nowMock = vi.fn(() => BASE_TIME_MS);
+      const collector = await startCollector({
+        corsOrigin: 'https://app.example.com',
+        now: nowMock,
+      });
+      const { manifest } = instrumentFixture(
+        'if (fail) { boom(); }',
+        'src/fail.ts',
+      );
+      collector.ingestManifest(manifest);
+
+      nowMock.mockImplementation(() => {
+        throw new Error('simulated clock failure');
+      });
+      const res = await fetch(`${collector.url}/api/flushes`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain',
+          origin: 'https://app.example.com',
+        },
+        body: JSON.stringify({
+          buildId: manifest.buildId,
+          bitset: encodeBitset(createBitset(manifest.probes.length)),
+        }),
+      });
+
+      expect(res.status).toBe(500);
+      expect(res.headers.get('access-control-allow-origin')).toBe(
+        'https://app.example.com',
+      );
+      expect(res.headers.get('vary')).toBe('Origin');
+      expect(await res.json()).toEqual({
+        ok: false,
+        error: 'Internal server error',
+      });
     });
   });
 

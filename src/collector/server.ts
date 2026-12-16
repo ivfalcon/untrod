@@ -78,6 +78,14 @@ interface NormalizedCollectorOptions {
   readonly now: () => number;
 }
 
+function requireNonEmptyString(name: string, rawValue: string): string {
+  const value = rawValue.trim();
+  if (value.length === 0) {
+    throw new RangeError(`${name} must be a non-empty string`);
+  }
+  return value;
+}
+
 function validatePositiveByteLimit(name: string, value: number): void {
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new RangeError(
@@ -96,20 +104,15 @@ function normalizeCollectorOptions(
     );
   }
 
-  const host = (options.host ?? DEFAULT_HOST).trim();
-  if (host.length === 0) {
-    throw new RangeError('host must be a non-empty string');
-  }
-
-  const dbPath = (options.dbPath ?? DEFAULT_DB_PATH).trim();
-  if (dbPath.length === 0) {
-    throw new RangeError('dbPath must be a non-empty string');
-  }
-
-  const rootDir = (options.rootDir ?? process.cwd()).trim();
-  if (rootDir.length === 0) {
-    throw new RangeError('rootDir must be a non-empty string');
-  }
+  const host = requireNonEmptyString('host', options.host ?? DEFAULT_HOST);
+  const dbPath = requireNonEmptyString(
+    'dbPath',
+    options.dbPath ?? DEFAULT_DB_PATH,
+  );
+  const rootDir = requireNonEmptyString(
+    'rootDir',
+    options.rootDir ?? process.cwd(),
+  );
 
   if (options.apiKey !== undefined && options.apiKey.trim().length === 0) {
     throw new RangeError('apiKey must be a non-empty string when provided');
@@ -199,6 +202,26 @@ function requiresAuth(
   return requireFlushAuth && method === 'POST' && pathname === '/api/flushes';
 }
 
+function sendBodyReadError(
+  res: ServerResponse,
+  reason: 'payload-too-large' | 'read-error',
+  label: string,
+  corsHeaders: Readonly<Record<string, string>>,
+): void {
+  const isTooLarge = reason === 'payload-too-large';
+  sendJson(
+    res,
+    isTooLarge ? 413 : 400,
+    {
+      ok: false,
+      error: isTooLarge
+        ? `${label} payload too large`
+        : 'Failed to read request body',
+    },
+    corsHeaders,
+  );
+}
+
 async function handleManifestPost(
   req: IncomingMessage,
   res: ServerResponse,
@@ -208,18 +231,7 @@ async function handleManifestPost(
 ): Promise<void> {
   const body = await readBoundedBody(req, config.maxManifestBytes);
   if (!body.ok) {
-    sendJson(
-      res,
-      body.reason === 'payload-too-large' ? 413 : 400,
-      {
-        ok: false,
-        error:
-          body.reason === 'payload-too-large'
-            ? 'Manifest payload too large'
-            : 'Failed to read request body',
-      },
-      corsHeaders,
-    );
+    sendBodyReadError(res, body.reason, 'Manifest', corsHeaders);
     return;
   }
 
@@ -242,18 +254,7 @@ async function handleFlushPost(
 ): Promise<void> {
   const body = await readBoundedBody(req, config.maxFlushBytes);
   if (!body.ok) {
-    sendJson(
-      res,
-      body.reason === 'payload-too-large' ? 413 : 400,
-      {
-        ok: false,
-        error:
-          body.reason === 'payload-too-large'
-            ? 'Flush payload too large'
-            : 'Failed to read request body',
-      },
-      corsHeaders,
-    );
+    sendBodyReadError(res, body.reason, 'Flush', corsHeaders);
     return;
   }
 
@@ -435,13 +436,10 @@ export async function createCollector(
   const handleRequest = async (
     req: IncomingMessage,
     res: ServerResponse,
+    corsHeaders: Readonly<Record<string, string>>,
   ): Promise<void> => {
     const requestUrl = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
-    const corsHeaders = resolveCorsHeaders(
-      req.headers.origin,
-      config.corsOrigin,
-    );
 
     if (method === 'OPTIONS') {
       res.writeHead(204, {
@@ -513,9 +511,18 @@ export async function createCollector(
   };
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    handleRequest(req, res).catch(() => {
+    const corsHeaders = resolveCorsHeaders(
+      req.headers.origin,
+      config.corsOrigin,
+    );
+    handleRequest(req, res, corsHeaders).catch(() => {
       if (!res.headersSent) {
-        sendJson(res, 500, { ok: false, error: 'Internal server error' });
+        sendJson(
+          res,
+          500,
+          { ok: false, error: 'Internal server error' },
+          corsHeaders,
+        );
       }
     });
   });
@@ -548,16 +555,15 @@ export async function createCollector(
       return store.upsertManifest(manifest, config.now());
     },
     close(): Promise<void> {
-      if (closePromise !== undefined) {
-        return closePromise;
-      }
-      closePromise = new Promise<void>((resolveClose) => {
-        server.closeAllConnections();
-        server.close(() => {
-          store.close();
-          resolveClose();
+      if (closePromise === undefined) {
+        closePromise = new Promise<void>((resolveClose) => {
+          server.closeAllConnections();
+          server.close(() => {
+            store.close();
+            resolveClose();
+          });
         });
-      });
+      }
       return closePromise;
     },
   };
