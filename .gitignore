@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 .untrod/
+.notes/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
