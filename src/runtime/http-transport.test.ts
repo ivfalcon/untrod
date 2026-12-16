@@ -2,12 +2,20 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { createHttpTransport, type FlushPayload } from './index.ts';
 
-const ENDPOINT_FIXTURE = 'https://collector.example/api/flush';
+const ENDPOINT_FIXTURE = 'https://collector.example/api/flushes';
 const PAYLOAD_FIXTURE: FlushPayload = {
   buildId: 'a1b2c3d4e5f60718',
   bitset: 'AQI',
   tenant: 'acme-corp',
 };
+
+function stubFetch(status = 200) {
+  const fetchMock = vi.fn<
+    (url: string, init: RequestInit) => Promise<Response>
+  >(() => Promise.resolve(new Response(null, { status })));
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
 
 describe('createHttpTransport', () => {
   afterEach(() => {
@@ -22,96 +30,46 @@ describe('createHttpTransport', () => {
     });
   });
 
-  describe('when navigator.sendBeacon is available in a browser', () => {
-    test('should send a JSON Blob via sendBeacon without calling fetch', async () => {
-      const sendBeaconMock = vi.fn<
-        (url: string, data: Blob | string) => boolean
-      >(() => true);
-      const fetchMock = vi.fn();
-      vi.stubGlobal('navigator', { sendBeacon: sendBeaconMock });
-      vi.stubGlobal('fetch', fetchMock);
-
-      const transport = createHttpTransport(ENDPOINT_FIXTURE);
-      await transport(PAYLOAD_FIXTURE);
-
-      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).not.toHaveBeenCalled();
-
-      const firstCall = sendBeaconMock.mock.calls[0];
-      expect(firstCall).toBeDefined();
-      const [url, body] = firstCall ?? ['', ''];
-      expect(url).toBe(ENDPOINT_FIXTURE);
-      expect(body).toBeInstanceOf(Blob);
-      if (body instanceof Blob) {
-        expect(body.type).toBe('application/json');
-        expect(await body.text()).toBe(JSON.stringify(PAYLOAD_FIXTURE));
-      }
-    });
-
-    test('should fall back to fetch with keepalive when sendBeacon returns false', async () => {
-      const sendBeaconMock = vi.fn(() => false);
-      const fetchMock = vi.fn<
-        (url: string, init: RequestInit) => Promise<Response>
-      >(() => Promise.resolve(new Response(null, { status: 204 })));
-      vi.stubGlobal('navigator', { sendBeacon: sendBeaconMock });
-      vi.stubGlobal('fetch', fetchMock);
-
-      const transport = createHttpTransport(ENDPOINT_FIXTURE);
-      await transport(PAYLOAD_FIXTURE);
-
-      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      const firstCall = fetchMock.mock.calls[0];
-      expect(firstCall).toBeDefined();
-      const [url, init] = firstCall ?? ['', {}];
-      expect(url).toBe(ENDPOINT_FIXTURE);
-      expect(init.method).toBe('POST');
-      expect(init.keepalive).toBe(true);
-      expect(init.body).toBe(JSON.stringify(PAYLOAD_FIXTURE));
-      expect(new Headers(init.headers).get('content-type')).toBe(
-        'application/json',
-      );
-    });
-
-    test('should fall back to fetch with keepalive when sendBeacon throws', async () => {
-      const sendBeaconMock = vi.fn(() => {
-        throw new TypeError('blocked by CSP');
-      });
-      const fetchMock = vi.fn(() =>
-        Promise.resolve(new Response(null, { status: 200 })),
-      );
-      vi.stubGlobal('navigator', { sendBeacon: sendBeaconMock });
-      vi.stubGlobal('fetch', fetchMock);
-
-      const transport = createHttpTransport(ENDPOINT_FIXTURE);
-      await transport(PAYLOAD_FIXTURE);
-
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    });
-
-    test('should still use sendBeacon when options.headers is an empty object', async () => {
+  describe('when fetch is available without custom headers', () => {
+    test('should POST text/plain via fetch with keepalive and no credentials even when sendBeacon exists', async () => {
       const sendBeaconMock = vi.fn(() => true);
-      const fetchMock = vi.fn();
+      const fetchMock = stubFetch();
       vi.stubGlobal('navigator', { sendBeacon: sendBeaconMock });
-      vi.stubGlobal('fetch', fetchMock);
 
-      const transport = createHttpTransport(ENDPOINT_FIXTURE, { headers: {} });
+      const transport = createHttpTransport(ENDPOINT_FIXTURE);
       await transport(PAYLOAD_FIXTURE);
 
-      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sendBeaconMock).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(ENDPOINT_FIXTURE, {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body: JSON.stringify(PAYLOAD_FIXTURE),
+        keepalive: true,
+      });
+    });
+
+    test('should set keepalive to false when serialized body exceeds 45,000 characters', async () => {
+      const fetchMock = stubFetch();
+
+      const largePayloadFixture: FlushPayload = {
+        buildId: 'a1b2c3d4e5f60718',
+        bitset: 'A'.repeat(45_000),
+      };
+
+      const transport = createHttpTransport(ENDPOINT_FIXTURE);
+      await transport(largePayloadFixture);
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        ENDPOINT_FIXTURE,
+        expect.objectContaining({ keepalive: false }),
+      );
     });
   });
 
   describe('when custom headers are configured', () => {
-    test('should bypass sendBeacon and deduplicate Content-Type case-insensitively via Headers', async () => {
-      const sendBeaconMock = vi.fn(() => true);
-      const fetchMock = vi.fn<
-        (url: string, init: RequestInit) => Promise<Response>
-      >(() => Promise.resolve(new Response(null, { status: 202 })));
-      vi.stubGlobal('navigator', { sendBeacon: sendBeaconMock });
-      vi.stubGlobal('fetch', fetchMock);
+    test('should deduplicate Content-Type case-insensitively and preserve custom headers', async () => {
+      const fetchMock = stubFetch(202);
 
       const transport = createHttpTransport(ENDPOINT_FIXTURE, {
         headers: {
@@ -121,51 +79,129 @@ describe('createHttpTransport', () => {
       });
       await transport(PAYLOAD_FIXTURE);
 
-      expect(sendBeaconMock).not.toHaveBeenCalled();
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      const firstCall = fetchMock.mock.calls[0];
-      expect(firstCall).toBeDefined();
-      const [, init] = firstCall ?? ['', {}];
-      const sentHeaders = new Headers(init.headers);
-      expect(sentHeaders.get('content-type')).toBe(
-        'application/json; charset=utf-8',
+      expect(fetchMock).toHaveBeenCalledWith(
+        ENDPOINT_FIXTURE,
+        expect.objectContaining({
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            authorization: 'Bearer secret_token',
+          },
+        }),
       );
-      expect(sentHeaders.get('authorization')).toBe('Bearer secret_token');
+    });
+
+    test('should default Content-Type to text/plain when custom headers omit it', async () => {
+      const fetchMock = stubFetch();
+
+      const transport = createHttpTransport(ENDPOINT_FIXTURE, {
+        headers: { Authorization: 'Bearer secret_token' },
+      });
+      await transport(PAYLOAD_FIXTURE);
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        ENDPOINT_FIXTURE,
+        expect.objectContaining({
+          headers: {
+            authorization: 'Bearer secret_token',
+            'content-type': 'text/plain',
+          },
+        }),
+      );
     });
   });
 
-  describe('when running in Node without navigator.sendBeacon', () => {
-    test('should POST the JSON payload via fetch', async () => {
-      const fetchMock = vi.fn<
-        (url: string, init: RequestInit) => Promise<Response>
-      >(() => Promise.resolve(new Response(null, { status: 200 })));
-      vi.stubGlobal('navigator', undefined);
+  describe('when classifying HTTP response statuses', () => {
+    test.each([408, 429, 500, 502, 503])(
+      'should reject on transient HTTP status %i so runtime can roll back',
+      async (status) => {
+        stubFetch(status);
+
+        const transport = createHttpTransport(ENDPOINT_FIXTURE);
+
+        await expect(transport(PAYLOAD_FIXTURE)).rejects.toThrow(
+          String(status),
+        );
+      },
+    );
+
+    test('should reject on network errors', async () => {
+      const fetchMock = vi.fn(() =>
+        Promise.reject(new TypeError('Failed to fetch')),
+      );
       vi.stubGlobal('fetch', fetchMock);
+
+      const transport = createHttpTransport(ENDPOINT_FIXTURE);
+
+      await expect(transport(PAYLOAD_FIXTURE)).rejects.toThrow(
+        'Failed to fetch',
+      );
+    });
+
+    test.each([400, 401, 403, 404, 413, 422, 418])(
+      'should resolve without throwing on permanent HTTP status %i',
+      async (status) => {
+        stubFetch(status);
+
+        const transport = createHttpTransport(ENDPOINT_FIXTURE);
+
+        await expect(transport(PAYLOAD_FIXTURE)).resolves.toBeUndefined();
+      },
+    );
+  });
+
+  describe('when fetch is unavailable', () => {
+    test('should fall back to sendBeacon with a plain text string when no custom headers are set', async () => {
+      const sendBeaconMock = vi.fn<(url: string, data: string) => boolean>(
+        () => true,
+      );
+      vi.stubGlobal('fetch', undefined);
+      vi.stubGlobal('navigator', { sendBeacon: sendBeaconMock });
 
       const transport = createHttpTransport(ENDPOINT_FIXTURE);
       await transport(PAYLOAD_FIXTURE);
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const firstCall = fetchMock.mock.calls[0];
-      expect(firstCall).toBeDefined();
-      const [url, init] = firstCall ?? ['', {}];
-      expect(url).toBe(ENDPOINT_FIXTURE);
-      expect(init.method).toBe('POST');
-      expect(init.keepalive).toBe(true);
-      expect(init.body).toBe(JSON.stringify(PAYLOAD_FIXTURE));
+      expect(sendBeaconMock).toHaveBeenCalledTimes(1);
+      expect(sendBeaconMock).toHaveBeenCalledWith(
+        ENDPOINT_FIXTURE,
+        JSON.stringify(PAYLOAD_FIXTURE),
+      );
     });
 
-    test('should reject when fetch returns a non-OK HTTP status', async () => {
-      const fetchMock = vi.fn(() =>
-        Promise.resolve(new Response(null, { status: 503 })),
-      );
+    test('should reject when sendBeacon returns false or throws', async () => {
+      vi.stubGlobal('fetch', undefined);
+      vi.stubGlobal('navigator', { sendBeacon: vi.fn(() => false) });
+
+      const transport = createHttpTransport(ENDPOINT_FIXTURE);
+      await expect(transport(PAYLOAD_FIXTURE)).rejects.toThrow();
+
+      vi.stubGlobal('navigator', {
+        sendBeacon: vi.fn(() => {
+          throw new TypeError('blocked');
+        }),
+      });
+      await expect(transport(PAYLOAD_FIXTURE)).rejects.toThrow();
+    });
+
+    test('should reject when neither fetch nor sendBeacon exists', async () => {
+      vi.stubGlobal('fetch', undefined);
       vi.stubGlobal('navigator', undefined);
-      vi.stubGlobal('fetch', fetchMock);
 
       const transport = createHttpTransport(ENDPOINT_FIXTURE);
 
-      await expect(transport(PAYLOAD_FIXTURE)).rejects.toThrow('503');
+      await expect(transport(PAYLOAD_FIXTURE)).rejects.toThrow();
+    });
+
+    test('should reject without calling sendBeacon when custom headers are configured', async () => {
+      const sendBeaconMock = vi.fn(() => true);
+      vi.stubGlobal('fetch', undefined);
+      vi.stubGlobal('navigator', { sendBeacon: sendBeaconMock });
+
+      const transport = createHttpTransport(ENDPOINT_FIXTURE, {
+        headers: { Authorization: 'Bearer secret_token' },
+      });
+
+      await expect(transport(PAYLOAD_FIXTURE)).rejects.toThrow();
+      expect(sendBeaconMock).not.toHaveBeenCalled();
     });
   });
 });

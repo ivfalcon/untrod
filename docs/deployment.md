@@ -25,7 +25,7 @@ See [`.env.example`](../.env.example) for the environment variable template.
 
 - **`UNTROD_API_KEY`**: Protects `POST /api/manifests`, `GET /api/report`, and `GET /api/files`. Opening the Web Viewer (`GET /`) prompts for this key in a browser modal and keeps it in session storage for that tab.
 - **`--cors-origin`**: Repeat `--cors-origin <url>` for multiple frontend origins, or omit it to disable cross-origin access. Avoid `"*"` in production unless flushes are strictly public.
-- **`--require-flush-auth`**: By default, `POST /api/flushes` is unauthenticated so browsers can use `navigator.sendBeacon` without custom headers. Pass `--require-flush-auth` when only backend services or an authenticated proxy post flushes (requires `UNTROD_API_KEY`).
+- **`--require-flush-auth`**: By default, `POST /api/flushes` is unauthenticated so browsers can send CORS-safelisted `text/plain` `fetch` flushes without custom headers or preflight requests. Pass `--require-flush-auth` when only backend services or an authenticated proxy post flushes (requires `UNTROD_API_KEY`).
 - **Source files (`--root`)**: The Collector reads source files only if they appear in the ingested Manifest and resolve inside `--root` after `realpath` checks. If you do not mount source code on the Collector host, the Web Viewer automatically switches to a sortable tabular report.
 - **TLS**: Terminate HTTPS in front of `untrod serve` with your reverse proxy (Caddy, Nginx, Cloudflare, or a load balancer).
 
@@ -46,7 +46,7 @@ Keep `.untrod/manifest.json` private — do not serve it from your public static
 
 ### Option A: Built-in `createHttpTransport`
 
-Use `createHttpTransport` when your app can post directly to your Collector. It uses `navigator.sendBeacon` in browsers when no custom headers are set, and falls back to `fetch(..., { method: 'POST', keepalive: true })` in browsers and Node.
+Use `createHttpTransport` when your app can post directly to your Collector. It sends cross-origin Flushes via `fetch(..., { method: 'POST', headers: { 'content-type': 'text/plain' }, keepalive: body.length <= 45_000 })` (avoiding CORS preflights), falling back to `navigator.sendBeacon` with a plain string only when `fetch` is unavailable.
 
 ```ts
 import { createHttpTransport, initUntrod } from 'untrod/runtime';
@@ -59,7 +59,7 @@ initUntrod({
 });
 ```
 
-If you pass custom `headers` (for example, `Authorization: Bearer ...` from a Node service with `--require-flush-auth`), `createHttpTransport` automatically switches from `sendBeacon` to `fetch` with `keepalive: true`.
+If you pass custom `headers` (for example, `Authorization: Bearer ...` from a Node service with `--require-flush-auth`), `createHttpTransport` always uses `fetch` and never falls back to `sendBeacon`.
 
 ### Option B: Custom `Transport` Callback
 

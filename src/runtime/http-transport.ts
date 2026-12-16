@@ -1,19 +1,44 @@
 import type { FlushPayload, Transport } from './runtime.ts';
 
 export interface HttpTransportOptions {
-  /** Additional HTTP headers; when non-empty, bypasses `sendBeacon` and uses `fetch` with `keepalive`. */
+  /** Additional HTTP headers; forces `fetch` (never falls back to `sendBeacon`). */
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+interface NormalizedTransportHeaders {
+  readonly headers: Readonly<Record<string, string>>;
+  readonly hasCustomHeaders: boolean;
+}
+
 interface NavigatorWithBeacon {
-  readonly sendBeacon?: (url: string, data?: Blob | string | null) => boolean;
+  readonly sendBeacon?: (url: string, data?: string) => boolean;
 }
 
 interface BeaconGlobals {
   readonly navigator?: NavigatorWithBeacon;
 }
 
-const JSON_CONTENT_TYPE = 'application/json';
+const PLAIN_TEXT_CONTENT_TYPE = 'text/plain';
+const MAX_KEEPALIVE_BODY_LENGTH = 45_000;
+
+function normalizeHeaders(
+  rawHeaders?: Readonly<Record<string, string>>,
+): NormalizedTransportHeaders {
+  const entries = rawHeaders === undefined ? [] : Object.entries(rawHeaders);
+  const headers: Record<string, string> = {
+    'content-type': PLAIN_TEXT_CONTENT_TYPE,
+  };
+
+  for (const [key, value] of entries) {
+    headers[key.toLowerCase()] = value;
+  }
+
+  return { headers, hasCustomHeaders: entries.length > 0 };
+}
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
 
 function safeSendBeacon(endpoint: string, body: string): boolean {
   const nav = (globalThis as BeaconGlobals).navigator;
@@ -21,11 +46,7 @@ function safeSendBeacon(endpoint: string, body: string): boolean {
     return false;
   }
   try {
-    const payload: Blob | string =
-      typeof Blob === 'function'
-        ? new Blob([body], { type: JSON_CONTENT_TYPE })
-        : body;
-    return nav.sendBeacon(endpoint, payload);
+    return nav.sendBeacon(endpoint, body);
   } catch {
     return false;
   }
@@ -34,28 +55,27 @@ function safeSendBeacon(endpoint: string, body: string): boolean {
 async function sendWithFetch(
   endpoint: string,
   body: string,
-  headers: Headers,
+  headers: Readonly<Record<string, string>>,
 ): Promise<void> {
-  if (typeof fetch !== 'function') {
-    return;
-  }
   const response = await fetch(endpoint, {
     method: 'POST',
     headers,
     body,
-    keepalive: true,
+    keepalive: body.length <= MAX_KEEPALIVE_BODY_LENGTH,
   });
-  if (!response.ok) {
+  if (isTransientHttpStatus(response.status)) {
     throw new Error(
-      `Untrod flush failed with status ${String(response.status)}`,
+      `Untrod flush failed with transient status ${String(response.status)}`,
     );
   }
 }
 
 /**
- * Creates a tree-shakeable HTTP/Beacon `Transport` for `initUntrod`.
- * Uses `navigator.sendBeacon` in browsers when no custom headers are set,
- * falling back to `fetch(..., { method: 'POST', keepalive: true })` in browsers and Node.
+ * Creates a tree-shakeable HTTP `Transport` for `initUntrod`.
+ * Sends cross-origin Flushes via `fetch` with `content-type: text/plain` (no CORS preflight)
+ * and `keepalive` when the serialized body is `<= 45,000` characters.
+ * Falls back to `navigator.sendBeacon` with a plain string only when `fetch` is unavailable
+ * and no custom headers are configured.
  * Throws `RangeError` if `endpoint` is blank.
  */
 export function createHttpTransport(
@@ -67,17 +87,19 @@ export function createHttpTransport(
     throw new RangeError('endpoint must be a non-empty URL string');
   }
 
-  const headers = new Headers(options?.headers);
-  const hasCustomHeaders = [...headers.keys()].length > 0;
-  if (!headers.has('content-type')) {
-    headers.set('content-type', JSON_CONTENT_TYPE);
-  }
+  const { headers, hasCustomHeaders } = normalizeHeaders(options?.headers);
 
-  return (payload: FlushPayload): void | Promise<void> => {
+  return async (payload: FlushPayload): Promise<void> => {
     const body = JSON.stringify(payload);
+    if (typeof fetch === 'function') {
+      await sendWithFetch(trimmedEndpoint, body, headers);
+      return;
+    }
     if (!hasCustomHeaders && safeSendBeacon(trimmedEndpoint, body)) {
       return;
     }
-    return sendWithFetch(trimmedEndpoint, body, headers);
+    throw new Error(
+      'Untrod flush failed: no supported HTTP transport available',
+    );
   };
 }
