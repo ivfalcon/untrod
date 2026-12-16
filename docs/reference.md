@@ -38,11 +38,11 @@ Returns `{ flush(): void, dispose(): void }`.
 
 ### `createHttpTransport(endpoint: string, options?: HttpTransportOptions): Transport`
 
-Tree-shakeable HTTP/Beacon Transport. Uses `navigator.sendBeacon` when no custom headers are provided, falling back to `fetch(endpoint, { method: 'POST', keepalive: true })`. Throws `RangeError` if `endpoint` is blank.
+Tree-shakeable HTTP Transport. Sends Flushes via `fetch(endpoint, { method: 'POST', headers: { 'content-type': 'text/plain' }, keepalive: body.length <= 45_000 })` when no custom headers are configured (avoiding CORS preflights and cookies). Falls back to `navigator.sendBeacon` with a plain `text/plain` string only when `fetch` is unavailable and no custom headers are set; rejects if neither delivery mechanism exists. Transient failures (network errors, `408`, `429`, `5xx`) reject so the runtime can roll back `dirty`; permanent `4xx` responses resolve without triggering retry loops. Throws `RangeError` if `endpoint` is blank.
 
-| Option    | Type                               | Default     | Description                                                                 |
-| :-------- | :--------------------------------- | :---------- | :-------------------------------------------------------------------------- |
-| `headers` | `Readonly<Record<string, string>>` | `undefined` | Extra HTTP headers. When non-empty, bypasses `sendBeacon` and uses `fetch`. |
+| Option    | Type                               | Default     | Description                                                                                                                       |
+| :-------- | :--------------------------------- | :---------- | :-------------------------------------------------------------------------------------------------------------------------------- |
+| `headers` | `Readonly<Record<string, string>>` | `undefined` | Extra HTTP headers. Always uses `fetch` (never falls back to `sendBeacon`). Defaults `content-type` to `text/plain` when omitted. |
 
 ### `__utd(probeId: number): void`
 
