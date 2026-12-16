@@ -46,6 +46,7 @@ Distilled design, TypeScript, runtime, error-handling, and readability rules for
 ## Naming, Readability & Docs
 
 - **Name intent, not mechanics**: use `parse…` for raw-to-typed parsing, `safe…` / `try…` for guarded calls, and domain predicates (`isColdBranch()`, `hasProductiveOutcome()`) over raw field checks.
+- **Derive `const` values over mutable flags**: compute booleans and normalized values directly from expressions or single-pass inputs instead of introducing mutable `let` flags when a direct derivation is just as clear.
 - **kebab-case file names**: name every source and test file in lowercase kebab-case (`branch-hash.ts`, `branch-hash.test.ts`) so imports resolve identically on case-insensitive (macOS) and case-sensitive (Linux CI) filesystems.
 - **Precise, unit-explicit names**: choose terms that cannot collide with neighboring concepts, and include units on numeric measures (`flushIntervalMs`, `maxPayloadBytes`, `windowDays`).
 - **Established option & test naming**: name option bags `options` (`createCollector(options)`), plain test data with a `…Fixture` suffix (`manifestFixture`), and test doubles with a `…Mock` suffix (`transportMock`).
